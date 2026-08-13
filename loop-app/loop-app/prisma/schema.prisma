@@ -1,0 +1,214 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  ANALYST
+  VIEWER
+}
+
+enum Sentiment {
+  POSITIVE
+  NEUTRAL
+  NEGATIVE
+}
+
+enum FeedbackSource {
+  CSV
+  MANUAL
+  API
+  EMAIL
+  SURVEY
+  SUPPORT
+  APP_STORE
+  SALES
+  COMMUNITY
+}
+
+enum ReportStatus {
+  PENDING
+  GENERATING
+  READY
+  FAILED
+}
+
+enum FeedbackStatus {
+  NEW
+  REVIEWED
+  ACTIONED
+}
+
+// --- Multi-tenant workspace ---
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members   Membership[]
+  feedback  Feedback[]
+  themes    Theme[]
+  reports   Report[]
+}
+
+// Join table: user <-> workspace with a role scoped per workspace
+model Membership {
+  id          String   @id @default(cuid())
+  role        Role     @default(VIEWER)
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@unique([workspaceId, userId])
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  passwordHash  String?
+  image         String?
+  createdAt     DateTime  @default(now())
+
+  memberships   Membership[]
+  accounts      Account[]
+  sessions      Session[]
+  reportsMade   Report[] @relation("ReportAuthor")
+}
+
+// --- NextAuth required models ---
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// --- Core domain ---
+model Feedback {
+  id           String         @id @default(cuid())
+  workspaceId  String
+  workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  content      String         @db.Text
+  customerName String?
+  customerEmail String?
+  source       FeedbackSource @default(MANUAL)
+  rating       Int?           // optional 1-5 star rating if provided
+  status       FeedbackStatus @default(NEW)
+
+  // AI classification (filled by /api/feedback/classify)
+  sentiment    Sentiment?
+  sentimentConfidence Float?
+  featureArea  String?
+  aiSummary    String?        @db.Text
+  classifiedAt DateTime?
+
+  themes       FeedbackTheme[]
+  embedding    Embedding?
+
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([workspaceId])
+  @@index([workspaceId, sentiment])
+  @@index([workspaceId, status])
+  @@index([workspaceId, source])
+  @@index([workspaceId, createdAt])
+}
+
+model Theme {
+  id          String   @id @default(cuid())
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  name        String
+  description String?  @db.Text
+  color       String?  @default("#3d5afe")
+  createdAt   DateTime @default(now())
+
+  feedbackLinks FeedbackTheme[]
+
+  @@unique([workspaceId, name])
+}
+
+// Many-to-many Feedback <-> Theme, with a relevance score from clustering
+model FeedbackTheme {
+  id          String   @id @default(cuid())
+  feedbackId  String
+  feedback    Feedback @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+  themeId     String
+  theme       Theme    @relation(fields: [themeId], references: [id], onDelete: Cascade)
+  relevance   Float    @default(1.0)
+  createdAt   DateTime @default(now())
+
+  @@unique([feedbackId, themeId])
+}
+
+// Vector embedding per feedback item, used for clustering + RAG retrieval
+model Embedding {
+  id         String   @id @default(cuid())
+  feedbackId String   @unique
+  feedback   Feedback @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+  vector     Float[]
+  model      String   @default("claude-embedding-v1")
+  createdAt  DateTime @default(now())
+}
+
+model Report {
+  id          String       @id @default(cuid())
+  workspaceId String
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  authorId    String
+  author      User         @relation("ReportAuthor", fields: [authorId], references: [id])
+
+  title       String
+  type        String       @default("VOICE_OF_CUSTOMER")
+  status      ReportStatus @default(PENDING)
+  contentJson Json?        // structured report body (sections, charts, quotes)
+  pdfUrl      String?
+
+  periodStart DateTime?
+  periodEnd   DateTime?
+
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([workspaceId])
+}

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    env:
+      # Dummy values so `next build` and `prisma generate` succeed without real infra.
+      # Prisma's generated client only needs a syntactically valid connection string at
+      # build time — real credentials are only required at runtime.
+      DATABASE_URL: "postgresql://user:pass@localhost:5432/loop?schema=public"
+      DIRECT_URL: "postgresql://user:pass@localhost:5432/loop?schema=public"
+      NEXTAUTH_URL: "http://localhost:3000"
+      NEXTAUTH_SECRET: "ci-placeholder-secret"
+      ANTHROPIC_API_KEY: "sk-ant-ci-placeholder"
+      VOYAGE_API_KEY: "pa-ci-placeholder"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
